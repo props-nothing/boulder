@@ -156,3 +156,93 @@ test('saved state survives a restart', () => {
   assert.equal(again.day, '2026-01-01');
   assert.ok(again.countries.BR > 0);
 });
+
+// ---- the launch crowd (CROWD=...)
+
+function crowdWorld(seed, saved = {}) {
+  const world = new World(saved, seeded(seed), { crowd: 300 });
+  world.audience = 1;
+  return world;
+}
+
+test('the launch crowd fills both sides and its size goes up and down', () => {
+  const world = crowdWorld(21);
+  let low = Infinity;
+  let high = 0;
+  let pushing = 0;
+  let rolling = 0;
+  let samples = 0;
+  run(world, 300, () => {
+    const n = world.population();
+    low = Math.min(low, n);
+    high = Math.max(high, n);
+    pushing += world.counts.pushing;
+    rolling += world.counts.rolling;
+    samples++;
+  });
+  assert.ok(low > 180 && high < 420, `the crowd stays near its size, got ${low} to ${high}`);
+  assert.ok(high - low >= 30, `the count moves, got ${low} to ${high}`);
+  assert.ok(pushing / samples > 70, `many are pushing, got ${Math.round(pushing / samples)}`);
+  assert.ok(rolling / samples > 20, `some are rolling it back, got ${Math.round(rolling / samples)}`);
+  assert.ok(world.crowd.push > world.crowd.roll, 'more pushers than rollers');
+  assert.deepEqual(world.countries, {}, 'only real people score for a country');
+});
+
+test('the launch crowd moves the boulder by itself, and one person makes it faster', () => {
+  const alone = crowdWorld(22);
+  run(alone, 600);
+  assert.ok(alone.alt > 20, `the crowd gains height, got ${alone.alt.toFixed(1)} m`);
+
+  const helped = crowdWorld(22);
+  const me = helped.addPlayer({ name: 'me', cc: 'NL', side: 1 });
+  helped.setInput(me.id, 0, true);
+  run(helped, 600, pushInBursts(helped, me));
+  assert.ok(helped.alt > alone.alt + 15, `with a person ${helped.alt.toFixed(1)} m, without ${alone.alt.toFixed(1)} m`);
+  assert.ok(me.credit > 0 && helped.countries.NL > 0, 'the person gets the credit');
+});
+
+test('a person walks through the crowd to the rock and the queue stays whole', () => {
+  const world = crowdWorld(23, { alt: 40, maxAlt: 40 });
+  run(world, 5);
+  const me = world.addPlayer({ name: 'me', side: 1 });
+  world.setInput(me.id, 0, true);
+  run(world, 4);
+  const dist = (p) => (p.side === 1 ? world.alt - CONFIG.edgePush - p.x : p.x - world.alt - CONFIG.edgeRoll);
+  assert.equal(me.inChain, true, 'the person is pushing');
+  // (within the few centimetres the boulder moves in one step)
+  assert.ok(dist(me) - CONFIG.laneOffsets[me.lane] < 0.1, `and is the one touching the boulder, got ${dist(me).toFixed(3)}`);
+
+  const lanes = new Map();
+  for (const p of world.players.values()) {
+    if (!p.crowd || !p.placed) continue;
+    assert.equal(p.inChain, true, 'a crowd member with a place is in the chain');
+    const key = p.side + ':' + p.lane;
+    if (!lanes.has(key)) lanes.set(key, []);
+    lanes.get(key).push(dist(p));
+  }
+  assert.equal(lanes.size, 6, 'all six lanes are in use');
+  for (const list of lanes.values()) {
+    list.sort((a, b) => a - b);
+    for (let i = 1; i < list.length; i++) {
+      assert.ok(list[i] - list[i - 1] >= CONFIG.spacing - 1e-6, 'two crowd members overlap in a lane');
+    }
+  }
+});
+
+test('the launch crowd waits while nobody is there', () => {
+  const world = new World({ alt: 60, maxAlt: 60 }, seeded(24), { crowd: 300 });
+  const before = world.population();
+  run(world, 120);
+  assert.equal(world.alt, 60, 'the boulder did not move');
+  assert.equal(world.population(), before, 'nobody joined or left');
+});
+
+test('a snapshot leaves out the blobs a small screen cannot see', () => {
+  const world = crowdWorld(25, { alt: 80, maxAlt: 80 });
+  run(world, 3);
+  const near = world.snapshot(400, 14).p;
+  const all = world.snapshot(5000).p;
+  assert.ok(near.length / 3 > 20, 'the ones at the boulder are in it');
+  assert.ok(near.length < all.length / 2, 'the far ones are not');
+  for (let i = 0; i < near.length; i += 3) assert.ok(Math.abs(near[i + 1] - world.alt) <= 14.01);
+});

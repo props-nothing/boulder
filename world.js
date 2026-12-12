@@ -44,6 +44,17 @@ const CONFIG = {
 
   maxPusherBots: 4, // bots fill in while few people are online
   maxRollerBots: 2,
+
+  // The launch crowd: simulated players for the early days (CROWD=1000).
+  // Its whole push is worth a handful of real people, so real people still
+  // decide how fast the boulder goes.
+  crowdRollShare: 0.3, // the usual share of the crowd that rolls it back
+  crowdDuty: 0.6, // the usual share of a side that is pushing at one moment
+  crowdPush: 4.2, // what the usual crowd pushes with, in "one fresh player" units
+  crowdRoll: 3.2, // and what its rollers push back with
+  crowdChange: 12, // most members that join or leave one side in a second
+  crowdSight: 44, // a member closer than this walks off before it disappears
+  crowdReach: 1200, // how long the queue behind the boulder may get
 };
 
 // Named checkpoints. Past the last one nobody knows what is up there.
@@ -85,8 +96,9 @@ function steepness(alt) {
 }
 
 class World {
-  constructor(saved = {}, rng = Math.random) {
+  constructor(saved = {}, rng = Math.random, opts = {}) {
     this.rng = rng;
+    this.crowdSize = clamp(Math.floor(num(opts.crowd, 0)), 0, 3000);
     this.alt = Math.max(0, num(saved.alt, 0));
     this.maxAlt = Math.max(this.alt, num(saved.maxAlt, 0));
     this.gateReached = num(saved.gateReached, 0);
@@ -110,6 +122,23 @@ class World {
     this.steep = steepness(this.alt);
     this.dirty = false;
     this._botClock = 0;
+
+    this.crowd = { push: 0, roll: 0 }; // members on each side right now
+    if (this.crowdSize > 0) {
+      const C = CONFIG;
+      this._pushUnit = C.crowdPush / (this.crowdSize * (1 - C.crowdRollShare) * C.crowdDuty);
+      this._rollUnit = C.crowdRoll / (this.crowdSize * C.crowdRollShare * C.crowdDuty);
+      this._phase = Array.from({ length: 6 }, () => rng() * Math.PI * 2);
+      const want = this._crowdWant();
+      for (let i = 0; i < want.push; i++) this._crowdJoin(1, 0);
+      for (let i = 0; i < want.roll; i++) this._crowdJoin(-1, 0);
+      this.crowd = want;
+    }
+  }
+
+  // People plus the simulated crowd: the number shown as "online".
+  population() {
+    return this.humanCount() + this.crowd.push + this.crowd.roll;
   }
 
   floorAlt() {
@@ -138,7 +167,10 @@ class World {
     let lane = 0;
     for (let i = 1; i < 3; i++) if (counts[i] < counts[lane]) lane = i;
 
-    const dist = num(opts.distance, C.spawnDistance + this.rng() * 2.5);
+    // A crowd member joins at the back of its lane's queue.
+    const dist = opts.crowd
+      ? C.laneOffsets[lane] + counts[lane] * C.spacing + num(opts.gap, 0)
+      : num(opts.distance, C.spawnDistance + this.rng() * 2.5);
     const p = {
       id: this.nextId++,
       name: String(opts.name || 'blob'),
@@ -147,6 +179,10 @@ class World {
       side,
       lane,
       bot: !!opts.bot,
+      crowd: !!opts.crowd,
+      holds: !!opts.crowd, // keeps its place in the queue while it rests
+      placed: !!opts.crowd && !opts.gap, // has reached that place
+      leaving: 0,
       x: side === 1 ? this.alt - C.edgePush - dist : this.alt + C.edgeRoll + dist,
       dir: 0,
       push: false,
@@ -177,6 +213,7 @@ class World {
   }
 
   publicInfo(p) {
+    if (p.crowd) return { id: p.id, c: p.color, s: p.side, l: p.lane };
     return { id: p.id, n: p.name, c: p.color, cc: p.cc, s: p.side, l: p.lane, b: p.bot ? 1 : 0 };
   }
 
@@ -189,7 +226,8 @@ class World {
       this._botClock = 1;
       this._syncBots();
     }
-    if (this.audience <= 0 && this.players.size === 0) {
+    // With nobody there the mountain waits (and so does the crowd).
+    if (this.audience <= 0 && (this.crowdSize > 0 ? this.humanCount() === 0 : this.players.size === 0)) {
       this.v = 0;
       return;
     }
@@ -197,7 +235,7 @@ class World {
     // 1. Everybody walks.
     for (const p of this.players.values()) {
       if (p.bot) this._botThink(p);
-      const dir = p.push ? p.side : p.dir; // holding PUSH walks you to the boulder
+      const dir = p.push || p.holds ? p.side : p.dir; // holding PUSH walks you to the boulder
       if (dir) p.x += dir * C.walkSpeed * dt;
     }
     this._resolve();
@@ -224,7 +262,9 @@ class World {
       }
       let effort = 0;
       if (working) {
-        effort = p.bot ? (p.side === 1 ? C.botEffort : C.rollerBotEffort) : 1;
+        if (!p.bot) effort = 1;
+        else if (p.crowd) effort = p.side === 1 ? this._pushUnit : this._rollUnit;
+        else effort = p.side === 1 ? C.botEffort : C.rollerBotEffort;
         if (p.tired) effort *= C.tiredEffort;
       }
       p.effort = effort;
@@ -250,8 +290,9 @@ class World {
     const net = push - roll - gravity;
     let target = Math.sign(net) * C.speedPerForce * Math.pow(Math.abs(net), C.speedExponent);
     target = clamp(target, -C.maxDownSpeed, C.maxUpSpeed);
-    // Bots can hold the line, but only people move the boulder up.
-    if (humanPush <= 0 && target > 0) target = 0;
+    // The few bots can hold the line, but only people move the boulder up.
+    // (A launch crowd does move it, slowly.)
+    if (humanPush <= 0 && target > 0 && !this.crowdSize) target = 0;
     this.v += (target - this.v) * Math.min(1, C.accel * dt);
 
     const before = this.alt;
@@ -302,37 +343,57 @@ class World {
   // "in the chain" when there is no gap between it and the boulder, and only
   // blobs in the chain push. Anyone not holding PUSH stands aside: they keep
   // out of the rock but block nobody, so an idle player cannot jam a lane.
+  //
+  // People queue among themselves first; bots line up behind the people who
+  // are at the rock. So a person always gets to the boulder, and one who is
+  // still walking in passes through the bots without breaking their chain.
+  // Crowd members keep their place while they rest, so a queue of hundreds
+  // stays in one piece.
   _resolve() {
     const C = CONFIG;
-    const groups = [[], [], [], [], [], []];
+    const people = [[], [], [], [], [], []];
+    const bots = [[], [], [], [], [], []];
     for (const p of this.players.values()) {
       const side = p.side;
       const origin = side === 1 ? this.alt - C.edgePush : this.alt + C.edgeRoll;
       const d = side === 1 ? origin - p.x : p.x - origin;
-      if (p.push) {
+      if (p.push || p.holds) {
         p._d = d;
-        groups[(side === 1 ? 0 : 3) + p.lane].push(p);
+        (p.bot ? bots : people)[(side === 1 ? 0 : 3) + p.lane].push(p);
       } else {
         const kept = clamp(d, C.laneOffsets[p.lane], C.maxDistance);
         p.inChain = false;
         p.x = side === 1 ? origin - kept : origin + kept;
       }
     }
-    // A person who walks up right behind a bot takes its place at the rock.
-    const headStart = C.spacing + 0.1;
-    const rank = (p) => p._d - (p.bot ? 0 : headStart);
+    const byDistance = (x, y) => x._d - y._d;
     for (let g = 0; g < 6; g++) {
-      const list = groups[g];
-      if (!list.length) continue;
+      if (!people[g].length && !bots[g].length) continue;
       const side = g < 3 ? 1 : -1;
       const origin = side === 1 ? this.alt - C.edgePush : this.alt + C.edgeRoll;
-      list.sort((a, b) => rank(a) - rank(b));
       let min = C.laneOffsets[g % 3];
       let chain = true;
-      for (const p of list) {
+      let behindPeople = min; // where the first bot may stand
+      for (const p of people[g].sort(byDistance)) {
         let d = p._d;
         if (d < min) d = min;
         if (d > C.maxDistance) d = C.maxDistance;
+        chain = chain && d - min < 0.35;
+        p.inChain = chain;
+        p.x = side === 1 ? origin - d : origin + d;
+        min = d + C.spacing;
+        if (chain) behindPeople = min;
+      }
+      min = behindPeople;
+      chain = true;
+      for (const p of bots[g].sort(byDistance)) {
+        let d = p._d;
+        // A crowd member that has its place closes any gap at once, so
+        // members leaving never break the queue. A newcomer walks in first.
+        if (d < min || p.placed) d = min;
+        else if (p.holds && d - min < 0.35) p.placed = true;
+        const far = p.holds ? C.crowdReach : C.maxDistance;
+        if (d > far) d = far;
         chain = chain && d - min < 0.35;
         p.inChain = chain;
         p.x = side === 1 ? origin - d : origin + d;
@@ -343,6 +404,10 @@ class World {
 
   _syncBots() {
     const C = CONFIG;
+    if (this.crowdSize > 0) {
+      this._syncCrowd();
+      return;
+    }
     let humanPushers = 0;
     let humanRollers = 0;
     const pushBots = [];
@@ -376,22 +441,99 @@ class World {
   }
 
   _botThink(p) {
+    if (p.leaving) return;
     if (p.push) {
       if (p.stamina <= p.botLow) {
         p.push = false;
         p.botHigh = 0.55 + this.rng() * 0.4;
+        // Now and then a crowd member takes a longer break.
+        if (p.crowd && this.rng() < 0.3) p.wait = this.time + this.rng() * 9;
       }
-    } else if (p.stamina >= p.botHigh) {
+    } else if (p.stamina >= p.botHigh && !(p.wait > this.time)) {
       p.push = true;
       p.botLow = 0.03 + this.rng() * 0.15;
-      if (this.rng() < 0.1) this.events.push({ type: 'emote', id: p.id, k: p.side === 1 ? 'heave' : 'roll' });
+      if (!p.crowd) {
+        if (this.rng() < 0.1) this.events.push({ type: 'emote', id: p.id, k: p.side === 1 ? 'heave' : 'roll' });
+      } else if (Math.abs(p.x - this.alt) < 18 && this.rng() < 0.025) {
+        // Only the ones near the boulder shout, or it would never be quiet.
+        const kinds = p.side === -1 ? ['roll', 'roll', 'lol'] : this.v < -0.15 ? ['no', 'hold', 'heave'] : ['heave', 'heave', 'hold', 'love'];
+        this.events.push({ type: 'emote', id: p.id, k: kinds[Math.floor(this.rng() * kinds.length)] });
+      }
     }
   }
 
+  // ---- the launch crowd
+
+  // How many crowd members each side should have right now. The crowd swells
+  // and thins over minutes, and the rollers come in slow tides with a short
+  // raid now and then.
+  _crowdWant() {
+    const C = CONFIG;
+    const wave = (period, i) => Math.sin((2 * Math.PI * this.time) / period + this._phase[i]);
+    const size = this.crowdSize * (1 + 0.14 * wave(617, 0) + 0.07 * wave(149, 1) + 0.025 * wave(47, 2));
+    const raid = 0.09 * Math.pow(Math.max(0, wave(271, 3)), 10);
+    const share = clamp(C.crowdRollShare + 0.045 * wave(337, 4) + 0.03 * wave(83, 5) + raid, 0.12, 0.45);
+    const roll = Math.round(size * share);
+    return { push: Math.round(size) - roll, roll };
+  }
+
+  _crowdJoin(side, gap) {
+    const bot = this.addPlayer({ bot: true, crowd: true, side, color: Math.floor(this.rng() * 6), gap });
+    bot.stamina = this.rng();
+    bot.push = this.rng() < 0.6;
+    bot.botLow = 0.03 + this.rng() * 0.15;
+    bot.botHigh = 0.55 + this.rng() * 0.4;
+    return bot;
+  }
+
+  // Once a second: a few members leave and others arrive, more of one or the
+  // other when the crowd is growing or shrinking.
+  _syncCrowd() {
+    const C = CONFIG;
+    if (this.audience <= 0 && this.humanCount() === 0) return;
+    const sides = [[], []];
+    for (const p of this.players.values()) {
+      if (!p.crowd) continue;
+      if (!p.leaving) sides[p.side === 1 ? 0 : 1].push(p);
+      else if (Math.abs(p.x - this.alt) > C.crowdSight || this.time - p.leaving > 12) this.removePlayer(p.id);
+    }
+    const want = this._crowdWant();
+    this.crowd = { push: this._fitCrowd(sides[0], want.push, 1), roll: this._fitCrowd(sides[1], want.roll, -1) };
+  }
+
+  _fitCrowd(list, want, side) {
+    const C = CONFIG;
+    const leave = Math.min(C.crowdChange, list.length, Math.floor(this.rng() * 2) + Math.max(0, list.length - want));
+    for (let i = 0; i < leave; i++) {
+      // Two draws, keeping one that is out of sight if there is one: the
+      // blobs near the rock are swapped now and then, not all the time.
+      let k = Math.floor(this.rng() * list.length);
+      if (Math.abs(list[k].x - this.alt) <= C.crowdSight) k = Math.floor(this.rng() * list.length);
+      const p = list[k];
+      list[k] = list[list.length - 1];
+      list.pop();
+      if (Math.abs(p.x - this.alt) > C.crowdSight) {
+        this.removePlayer(p.id);
+      } else {
+        // In sight of the boulder: step out of the queue and walk away first.
+        p.leaving = this.time;
+        p.holds = false;
+        p.placed = false;
+        p.push = false;
+        p.dir = -p.side;
+      }
+    }
+    const join = Math.min(C.crowdChange, Math.max(0, want - list.length));
+    for (let i = 0; i < join; i++) list.push(this._crowdJoin(side, 5 + this.rng() * 5));
+    return list.length;
+  }
+
   // What every client needs ten times a second. Players are a flat array of
-  // id, position, flags (1 pushing, 2 tired, 4 holding PUSH).
-  snapshot(limit = 120) {
-    let list = Array.from(this.players.values());
+  // id, position, flags (1 pushing, 2 tired, 4 holding PUSH). `range` leaves
+  // out everybody further than that from the boulder: a phone cannot see them.
+  snapshot(limit = 120, range = Infinity) {
+    let list = [];
+    for (const q of this.players.values()) if (Math.abs(q.x - this.alt) <= range) list.push(q);
     if (list.length > limit) {
       list.sort((a, b) => Math.abs(a.x - this.alt) - Math.abs(b.x - this.alt));
       list.length = limit;

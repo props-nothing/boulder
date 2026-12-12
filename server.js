@@ -15,11 +15,18 @@ const HOST = process.env.HOST || undefined; // unset: every network address, IPv
 const CHAT = (process.env.CHAT || 'on').toLowerCase() !== 'off';
 const MAX_PLAYERS = Number(process.env.MAX_PLAYERS) || 1500;
 const MAX_PER_IP = Number(process.env.MAX_PER_IP) || 8;
+const CROWD = Math.max(0, Math.min(3000, Math.floor(Number(process.env.CROWD) || 0))); // simulated players for the early days
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const SNAPSHOT_LIMIT = 120;
+// A snapshot only carries the blobs a screen can see. Each page says how many
+// metres of slope it shows; pages that do not say get the middle size.
+const VIEW_STEP = 4;
+const VIEW_MIN = 12;
+const VIEW_MAX = 64;
+const VIEW_DEFAULT = 32;
+const SNAPSHOT_LIMIT = 400;
 const EMOTES = new Set(['heave', 'love', 'hold', 'lol', 'no', 'gg', 'roll']);
 
 // ---------- saved state
@@ -60,7 +67,7 @@ function canWriteData() {
   }
 }
 
-const world = new World(loadState());
+const world = new World(loadState(), Math.random, { crowd: CROWD });
 const badWords = loadBadWords();
 const SAVES = canWriteData();
 const today = () => new Date().toISOString().slice(0, 10);
@@ -183,7 +190,8 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === '/api/state') {
-    const body = JSON.stringify({ altitude: Math.round(world.alt * 10) / 10, online: world.humanCount(), saves: SAVES });
+    // `online` is real people only; `crowd` is the simulated ones.
+    const body = JSON.stringify({ altitude: Math.round(world.alt * 10) / 10, online: world.humanCount(), crowd: world.crowd.push + world.crowd.roll, saves: SAVES });
     res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(body);
     return;
   }
@@ -234,7 +242,7 @@ function broadcast(msg) {
 }
 
 function leaderboardMsg() {
-  return { t: 'lb', c: world.leaderboard(20), sb: Math.round(world.slidBack * 10) / 10, on: world.humanCount() };
+  return { t: 'lb', c: world.leaderboard(20), sb: Math.round(world.slidBack * 10) / 10, on: world.population() };
 }
 
 wss.on('connection', (ws, req) => {
@@ -253,7 +261,7 @@ wss.on('connection', (ws, req) => {
     if (/^[A-Z]{2}$/.test(header) && header !== 'XX' && header !== 'T1') cc = header;
   }
 
-  const client = { ws, ip, cc, player: null, alive: true, windowStart: Date.now(), msgs: 0, lastChat: 0, lastEmote: 0 };
+  const client = { ws, ip, cc, player: null, alive: true, windowStart: Date.now(), msgs: 0, lastChat: 0, lastEmote: 0, view: VIEW_DEFAULT };
   clients.add(client);
 
   send(ws, {
@@ -312,6 +320,10 @@ wss.on('connection', (ws, req) => {
         side: m.side === -1 ? -1 : 1,
       });
       send(ws, { t: 'joined', id: client.player.id, side: client.player.side });
+    } else if (m.t === 'view') {
+      // How many metres of slope this page shows on either side of the boulder.
+      const r = Number(m.r);
+      if (Number.isFinite(r)) client.view = Math.max(VIEW_MIN, Math.min(VIEW_MAX, Math.ceil(r / VIEW_STEP) * VIEW_STEP));
     } else if (m.t === 'in') {
       if (client.player) world.setInput(client.player.id, m.d, m.p === 1 || m.p === true);
     } else if (m.t === 'chat') {
@@ -368,10 +380,16 @@ setInterval(() => {
 
   if (now - lastSnapshot >= 90) {
     lastSnapshot = now;
-    // One snapshot string for everybody; skip anyone whose connection is backed up.
-    const raw = JSON.stringify(world.snapshot(SNAPSHOT_LIMIT));
+    // One snapshot string per screen size in use; skip anyone whose connection is backed up.
+    const made = new Map();
     for (const c of clients) {
-      if (c.ws.readyState === 1 && c.ws.bufferedAmount < 65536) c.ws.send(raw);
+      if (c.ws.readyState !== 1 || c.ws.bufferedAmount >= 65536) continue;
+      let raw = made.get(c.view);
+      if (!raw) {
+        raw = JSON.stringify(world.snapshot(SNAPSHOT_LIMIT, c.view));
+        made.set(c.view, raw);
+      }
+      c.ws.send(raw);
     }
   }
   if (now - lastYou >= 240) {
@@ -420,4 +438,5 @@ process.on('SIGTERM', shutdown);
 server.listen(PORT, HOST, () => {
   console.log(`The Boulder is at ${Math.round(world.alt)} m. Open http://localhost:${PORT}`);
   if (!CHAT) console.log('Free-text chat is off; players can still use the quick shouts.');
+  if (CROWD) console.log(`Launch crowd is on: about ${CROWD} simulated players (CROWD=0 turns it off).`);
 });

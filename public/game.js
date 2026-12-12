@@ -706,6 +706,19 @@ function addPlayer(p) {
   });
 }
 
+// Tell the server how many metres of slope this screen shows on either side
+// of the boulder, so it only sends the blobs that fit on it.
+let sentView = 0;
+function reportView(target) {
+  if (!S.connected) return;
+  const reach = (cx, z) => Math.max(cx, view.W - cx) / (24 * z * view.dx);
+  const need = Math.ceil(Math.max(reach(target.cx, target.z), reach(view.cx, view.z)) + 1.5);
+  if (need > sentView || need < sentView - 3) {
+    sentView = need;
+    send({ t: 'view', r: need });
+  }
+}
+
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/ws`);
@@ -713,6 +726,7 @@ function connect() {
   ws.onopen = () => {
     S.connected = true;
     S.retry = 0;
+    sentView = 0;
     el.conn.hidden = true;
     if (S.wantJoin) send(S.wantJoin);
   };
@@ -1486,6 +1500,7 @@ function frame(now) {
   view.cy += (target.cy - view.cy) * ck;
   view.z += (target.z - view.z) * ck;
   view.ppm = 24 * view.z;
+  reportView(target);
 
   const blobs = [];
   for (const pl of S.players.values()) {
