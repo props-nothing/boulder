@@ -44,8 +44,25 @@ function loadBadWords() {
   }
 }
 
+// Say so at start when the data folder cannot be written (for example a
+// volume mounted with the wrong owner). Otherwise the boulder would quietly
+// go back to its old height after every restart.
+function canWriteData() {
+  const probe = path.join(DATA_DIR, '.write-test');
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    return true;
+  } catch (err) {
+    console.error(`WARNING: cannot write to ${DATA_DIR} (${err.message}). Progress will be lost when the server restarts.`);
+    return false;
+  }
+}
+
 const world = new World(loadState());
 const badWords = loadBadWords();
+const SAVES = canWriteData();
 const today = () => new Date().toISOString().slice(0, 10);
 world.setDay(today());
 
@@ -166,7 +183,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === '/api/state') {
-    const body = JSON.stringify({ altitude: Math.round(world.alt * 10) / 10, online: world.humanCount() });
+    const body = JSON.stringify({ altitude: Math.round(world.alt * 10) / 10, online: world.humanCount(), saves: SAVES });
     res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(body);
     return;
   }

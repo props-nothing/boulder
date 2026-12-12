@@ -74,6 +74,30 @@ runs Node and allows WebSockets works (a small VPS, Render, Railway, Fly.io).
 - Players pick their own country on the join screen unless Cloudflare fills it
   in, so the leaderboard is for fun, not proof.
 
+### With Docker or Coolify
+
+The `Dockerfile` builds a small image that runs the server as a non-root user.
+
+```
+docker build -t the-boulder .
+docker run -d -p 3000:3000 -v boulder-data:/app/data the-boulder
+```
+
+In Coolify, add the Git repository as a new resource and set:
+
+| Setting             | Value                                                    |
+| ------------------- | -------------------------------------------------------- |
+| Build pack          | Dockerfile                                               |
+| Port                | 3000                                                     |
+| Domain              | `https://your-domain`                                    |
+| Persistent storage  | a volume mounted on `/app/data`                          |
+| Environment         | `TRUST_PROXY=1`, and `CHAT=off` unless you moderate chat |
+| Instances           | 1                                                        |
+
+The image has its own health check on `/healthz`. After the first deploy, open
+`https://your-domain/api/state`: `"saves": true` means the volume is writable
+and the altitude will survive the next deploy.
+
 ## Chat moderation
 
 Free chat is the part most likely to cause trouble on a public launch.
