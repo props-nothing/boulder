@@ -184,7 +184,7 @@ test('the launch crowd fills both sides and its size goes up and down', () => {
   assert.ok(high - low >= 30, `the count moves, got ${low} to ${high}`);
   assert.ok(pushing / samples > 70, `many are pushing, got ${Math.round(pushing / samples)}`);
   assert.ok(rolling / samples > 20, `some are rolling it back, got ${Math.round(rolling / samples)}`);
-  assert.ok(world.crowd.push > world.crowd.roll, 'more pushers than rollers');
+  assert.ok(pushing > rolling, 'over time more are pushing than rolling');
   assert.deepEqual(world.countries, {}, 'only real people score for a country');
 });
 
@@ -227,6 +227,25 @@ test('a person walks through the crowd to the rock and the queue stays whole', (
       assert.ok(list[i] - list[i - 1] >= CONFIG.spacing - 1e-6, 'two crowd members overlap in a lane');
     }
   }
+});
+
+test('in the launch crowd a pusher and a roller are equally strong', () => {
+  const world = crowdWorld(26, { alt: 10, maxAlt: 10 });
+  let checked = 0;
+  run(world, 120, () => {
+    const { pushing, rolling } = world.counts;
+    if (!pushing || !rolling) return;
+    const perPusher = world.forces.push / pushing;
+    const perRoller = world.forces.roll / rolling;
+    assert.ok(Math.abs(perPusher - perRoller) < 1e-9, `${perPusher} against ${perRoller}`);
+    // So the boulder is pushed upwards exactly when the pushers' lead is
+    // bigger than its own weight, counted in crowd members.
+    const weight = world.forces.gravity / perPusher;
+    const net = world.forces.push - world.forces.roll - world.forces.gravity;
+    assert.equal(net > 0, pushing - rolling > weight);
+    checked++;
+  });
+  assert.ok(checked > 1000);
 });
 
 test('the launch crowd waits while nobody is there', () => {

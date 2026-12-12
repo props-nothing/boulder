@@ -46,12 +46,13 @@ const CONFIG = {
   maxRollerBots: 2,
 
   // The launch crowd: simulated players for the early days (CROWD=1000).
-  // Its whole push is worth a handful of real people, so real people still
-  // decide how fast the boulder goes.
-  crowdRollShare: 0.3, // the usual share of the crowd that rolls it back
+  // Every member is equally strong, pusher or roller, so the two numbers on
+  // screen say which way it goes: the boulder climbs when the pushers lead by
+  // more than its own weight. The whole crowd is worth a few real people, so
+  // real people still decide how fast it goes.
+  crowdRollShare: 0.36, // the usual share of the crowd that rolls it back
   crowdDuty: 0.6, // the usual share of a side that is pushing at one moment
-  crowdPush: 4.2, // what the usual crowd pushes with, in "one fresh player" units
-  crowdRoll: 3.2, // and what its rollers push back with
+  crowdForce: 3.5, // the crowd's push if all of it pushed one way, in "one fresh player" units
   crowdChange: 12, // most members that join or leave one side in a second
   crowdSight: 44, // a member closer than this walks off before it disappears
   crowdReach: 1200, // how long the queue behind the boulder may get
@@ -126,8 +127,7 @@ class World {
     this.crowd = { push: 0, roll: 0 }; // members on each side right now
     if (this.crowdSize > 0) {
       const C = CONFIG;
-      this._pushUnit = C.crowdPush / (this.crowdSize * (1 - C.crowdRollShare) * C.crowdDuty);
-      this._rollUnit = C.crowdRoll / (this.crowdSize * C.crowdRollShare * C.crowdDuty);
+      this._unit = C.crowdForce / (this.crowdSize * C.crowdDuty); // one member pushing
       this._phase = Array.from({ length: 6 }, () => rng() * Math.PI * 2);
       const want = this._crowdWant();
       for (let i = 0; i < want.push; i++) this._crowdJoin(1, 0);
@@ -263,7 +263,7 @@ class World {
       let effort = 0;
       if (working) {
         if (!p.bot) effort = 1;
-        else if (p.crowd) effort = p.side === 1 ? this._pushUnit : this._rollUnit;
+        else if (p.crowd) effort = this._unit;
         else effort = p.side === 1 ? C.botEffort : C.rollerBotEffort;
         if (p.tired) effort *= C.tiredEffort;
       }
@@ -471,8 +471,8 @@ class World {
     const C = CONFIG;
     const wave = (period, i) => Math.sin((2 * Math.PI * this.time) / period + this._phase[i]);
     const size = this.crowdSize * (1 + 0.14 * wave(617, 0) + 0.07 * wave(149, 1) + 0.025 * wave(47, 2));
-    const raid = 0.09 * Math.pow(Math.max(0, wave(271, 3)), 10);
-    const share = clamp(C.crowdRollShare + 0.045 * wave(337, 4) + 0.03 * wave(83, 5) + raid, 0.12, 0.45);
+    const raid = 0.1 * Math.pow(Math.max(0, wave(271, 3)), 10);
+    const share = clamp(C.crowdRollShare + 0.07 * wave(337, 4) + 0.035 * wave(83, 5) + raid, 0.2, 0.6);
     const roll = Math.round(size * share);
     return { push: Math.round(size) - roll, roll };
   }

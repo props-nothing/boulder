@@ -65,18 +65,22 @@ thousand simulated players:
   "online" and in "pushing" and "rolling it back". Visitors cannot tell them
   from people, so decide for yourself how long you want that.
 - The number moves between roughly three quarters and one and a quarter of
-  what you set. About 30% are rollers; that share comes and goes, with a short
+  what you set. About 36% are rollers; that share comes and goes, with a short
   roller raid every few minutes, so the boulder slides back now and then.
-- The whole crowd pushes about as hard as a handful of people. On its own it
-  gains roughly 16 m a minute; one real person pushing makes that about 24,
-  three people about 37.
+- A simulated pusher and a simulated roller are equally strong, so the two
+  numbers on screen say which way it goes. The boulder's own weight counts
+  too: with `CROWD=1000` the pushers have to lead by about 70 on ordinary
+  slope and by about 130 on a steep stretch before it climbs.
+- The whole crowd is worth a few real people (one real person pushes as hard
+  as about 170 simulated ones). On its own the crowd gains roughly 17 m a
+  minute; one real person pushing makes that about 25, three people about 40.
 - It only moves while somebody has the page open. With nobody there the
   boulder waits.
 - The country leaderboard still counts real people only, and so does
   `online` in `/api/state` (the simulated ones are under `crowd`).
 
 Set `CROWD=0` (or remove it) to go back to the handful of bots. The numbers
-that shape the crowd are at the top of `world.js` (`crowdPush`, `crowdRoll`,
+that shape the crowd are at the top of `world.js` (`crowdForce`,
 `crowdRollShare`).
 
 ## Putting it online
